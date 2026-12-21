@@ -10,6 +10,9 @@ publish = false
 [dependencies]
 astro-float = "0.9.6"
 
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [target.'cfg(windows)'.dependencies]
 windows-numerics = "0.101.0"
 windows = { version = "0.101.0", features = [
