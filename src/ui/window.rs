@@ -160,7 +160,8 @@ pub fn run(background: bool) -> Result<()> {
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hIcon: LoadIconW(Some(hinstance.into()), PCWSTR(1 as _)).unwrap_or_default(),
+            hIcon: app_icon(hinstance.into(), SM_CXICON),
+            hIconSm: app_icon(hinstance.into(), SM_CXSMICON),
             lpszClassName: CLASS,
             ..Default::default()
         };
@@ -254,6 +255,23 @@ fn toggle(hwnd: HWND) {
         } else {
             show(hwnd);
         }
+    }
+}
+
+/// The embedded app icon (resource 1) drawn for one system icon size, not scaled from another.
+fn app_icon(instance: HINSTANCE, size: SYSTEM_METRICS_INDEX) -> HICON {
+    unsafe {
+        let px = GetSystemMetrics(size);
+        LoadImageW(
+            Some(instance),
+            PCWSTR(1 as _),
+            IMAGE_ICON,
+            px,
+            px,
+            LR_DEFAULTCOLOR,
+        )
+        .map(|h| HICON(h.0))
+        .unwrap_or_default()
     }
 }
 

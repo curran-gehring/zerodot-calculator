@@ -67,6 +67,9 @@ cargo test
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
+Building needs Rust's MSVC toolchain and the Windows SDK (both come with the Visual Studio
+C++ build tools); the SDK's resource compiler embeds the icon.
+
 `package.ps1` builds `target\release\zerodot.exe` and the installer,
 `dist\ZeroDotCalculator-<version>.msi`, with [WiX 5](https://wixtoolset.org/)
 (`dotnet tool install --global wix --version 5.0.2`, then
@@ -85,6 +88,8 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
   platform-neutral and tested in `tests/` and in each module.
 - `src/ui/`: the Win32 + Direct2D window, and the keyboard hook (`hotkey.rs`) on its own
   thread. Geometry in `layout.rs` comes from the approved design.
+- `assets/icon/`: the app icon, drawn separately at each Windows size (16 to 256 px) and
+  packed into `zerodot.ico`.
 
 ## License
 

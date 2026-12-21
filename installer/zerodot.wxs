@@ -20,6 +20,8 @@
                   DowngradeErrorMessage="A newer version of ZeroDot Calculator is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <Icon Id="zerodot.ico" SourceFile="assets\icon\zerodot.ico" />
+    <Property Id="ARPPRODUCTICON" Value="zerodot.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/curran-gehring/zerodot-calculator" />
     <Property Id="ARPNOMODIFY" Value="1" />
 

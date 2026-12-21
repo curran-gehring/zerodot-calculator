@@ -1,0 +1,2 @@
+// The app icon, embedded in zerodot.exe as resource 1 (the window class and Explorer use it).
+1 ICON "zerodot.ico"
