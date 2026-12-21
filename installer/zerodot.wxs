@@ -1,0 +1,78 @@
+<!--
+  ZeroDot Calculator installer (WiX 5). Built by scripts\package.ps1.
+
+  Installs for the current user only, with no administrator prompt:
+  - zerodot.exe in %LOCALAPPDATA%\Programs\ZeroDot Calculator
+  - a Start menu shortcut
+  - a sign-in entry (HKCU Run) that starts it hidden, so the 0 + . hotkey is ready
+  and starts it once the install finishes. Uninstalling removes all three.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="ZeroDot Calculator"
+           Manufacturer="Curran Gehring"
+           Version="$(Version)"
+           UpgradeCode="9D271890-7E55-461D-9F5F-B7072CAA39FF"
+           Scope="perUser">
+    <!-- Keep this code for every release: it is how a new version replaces the old one.
+         A rebuild of the same version replaces it too, rather than installing beside it. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of ZeroDot Calculator is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/curran-gehring/zerodot-calculator" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- The app stays running (× only hides it), so it is stopped before its file is
+         replaced or removed. -->
+    <util:CloseApplication Id="StopRunningCopy"
+                           Target="zerodot.exe"
+                           CloseMessage="no"
+                           EndSessionMessage="no"
+                           TerminateProcess="0"
+                           RebootPrompt="no" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="ZeroDot Calculator" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <!-- Files in the user profile take a per-user registry value as their key path. -->
+    <Component Id="App" Directory="INSTALLFOLDER" Guid="BBF31A50-2304-439F-8373-85A719EC3658">
+      <File Id="ZeroDotExe" Source="$(Exe)" Name="zerodot.exe" KeyPath="no" />
+      <RegistryValue Root="HKCU" Key="Software\ZeroDot Calculator" Name="Installed"
+                     Type="integer" Value="1" KeyPath="yes" />
+      <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+    </Component>
+
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
+      <Shortcut Id="StartMenu" Name="ZeroDot Calculator"
+                Description="A calculator that is already open when you want it (0 + .)"
+                Target="[INSTALLFOLDER]zerodot.exe" WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\ZeroDot Calculator" Name="StartMenuShortcut"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Component Id="StartAtSignIn" Directory="INSTALLFOLDER">
+      <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                     Name="ZeroDot Calculator" Type="string"
+                     Value="&quot;[INSTALLFOLDER]zerodot.exe&quot; --background" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="Main">
+      <ComponentRef Id="App" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="StartAtSignIn" />
+    </Feature>
+
+    <!-- Start it, shown, once installed (not on uninstall). -->
+    <CustomAction Id="StartApp" FileRef="ZeroDotExe" ExeCommand="" Return="asyncNoWait"
+                  Impersonate="yes" Execute="immediate" />
+    <InstallExecuteSequence>
+      <Custom Action="StartApp" After="InstallFinalize" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
