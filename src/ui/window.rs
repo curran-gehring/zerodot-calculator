@@ -210,6 +210,15 @@ pub fn run(background: bool) -> Result<()> {
             let dpi = 96.0 * app.scale;
             app.gfx.set_dpi(dpi);
             app.apply_frame_theme();
+            // Windows fades a window out for about a third of a second after it hides, so
+            // the hotkey's hide lagged its show; the window skips those animations.
+            let off: BOOL = true.into();
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                &off as *const BOOL as *const c_void,
+                std::mem::size_of::<BOOL>() as u32,
+            );
             app.size_window(None);
             if !background {
                 app.show();

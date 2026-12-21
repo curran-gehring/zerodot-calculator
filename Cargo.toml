@@ -1,6 +1,6 @@
 [package]
 name = "zerodot"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "A calculator that is already open when you want it: numpad layout, paper tape, typed math."
 license = "MIT"
