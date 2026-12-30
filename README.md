@@ -51,7 +51,7 @@ Windows 10 or 11, 64-bit.
 | Key | Does |
 |---|---|
 | Enter or = | equals |
-| Esc | clear all (C) |
+| Esc or `..` | clear the calculation (C) and keep the tape. Tap the numpad decimal or period twice in a row. |
 | Del | clear entry (CE) |
 | Backspace | delete back (a whole name like `sin` at once) |
 | F9 | ± on the number at the caret |

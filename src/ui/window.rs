@@ -108,6 +108,7 @@ struct App {
     scale: f32,
     hover: Option<Target>,
     pressed: Option<Target>,
+    dot_pending: bool,
     flash: Option<(usize, Instant)>,
     pinned: bool,
     caret_on: bool,
@@ -182,6 +183,7 @@ pub fn run(background: bool) -> Result<()> {
             scale: 1.0,
             hover: None,
             pressed: None,
+            dot_pending: false,
             flash: None,
             pinned: false,
             caret_on: true,
@@ -406,6 +408,7 @@ impl App {
     }
 
     fn set_active(&mut self, active: bool) {
+        self.dot_pending = false;
         self.active = active;
         self.caret_on = true;
         unsafe {
@@ -515,12 +518,11 @@ impl App {
                     if c < ' ' {
                         return Some(LRESULT(0));
                     }
-                    let action = if c == '=' {
-                        Action::Equals
-                    } else {
-                        Action::Char(c)
-                    };
-                    self.act(action, true);
+                    // WM_CHAR bit 30 distinguishes a held key from a second tap.
+                    let repeat = lp.0 & (1 << 30) != 0;
+                    if let Some(action) = typed_action(&mut self.dot_pending, c, repeat) {
+                        self.act(action, true);
+                    }
                     Some(LRESULT(0))
                 }
                 WM_MOUSEMOVE => {
@@ -549,6 +551,7 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_LBUTTONDOWN => {
+                    self.dot_pending = false;
                     let (x, y) = self.client_to_logical(lp);
                     self.pressed = self.target_at(x, y);
                     if self.pressed.is_some() {
@@ -585,6 +588,9 @@ impl App {
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         let vk = VIRTUAL_KEY(vk);
+        if !matches!(vk, VK_DECIMAL | VK_OEM_PERIOD) {
+            self.dot_pending = false;
+        }
         match vk {
             VK_RETURN => self.act(Action::Equals, true),
             VK_BACK => self.act(Action::Backspace, true),
@@ -903,7 +909,7 @@ impl App {
             16.0,
         );
         self.gfx.text(
-            "Enter  =      Esc  C      Ctrl+C  copy",
+            "Enter  =     Esc or ..  C     Ctrl+C  copy",
             Font::Hint,
             hints,
             Align::Left,
@@ -1285,5 +1291,54 @@ fn local_today() -> Date {
         year: t.wYear as i32,
         month: t.wMonth as u8,
         day: t.wDay as u8,
+    }
+}
+
+// Track keystrokes instead of looking behind the caret. An existing decimal
+// (from a paste or a previous edit) must never turn one tap into Clear.
+fn typed_action(dot_pending: &mut bool, c: char, repeat: bool) -> Option<Action> {
+    if c == '.' && repeat {
+        return None;
+    }
+    let clear = c == '.' && *dot_pending;
+    *dot_pending = c == '.' && !clear;
+    Some(match c {
+        '.' if clear => Action::ClearAll,
+        '=' => Action::Equals,
+        _ => Action::Char(c),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_taps_clear_and_consume_both_periods() {
+        let mut pending = false;
+        let mut tap = |c| typed_action(&mut pending, c, false).unwrap();
+        assert_eq!(tap('.'), Action::Char('.'));
+        assert_eq!(tap('.'), Action::ClearAll);
+        assert_eq!(tap('.'), Action::Char('.'));
+        assert_eq!(tap('5'), Action::Char('5'));
+        assert_eq!(tap('.'), Action::Char('.'));
+        assert_eq!(tap('='), Action::Equals);
+        assert_eq!(tap('.'), Action::Char('.'));
+    }
+
+    #[test]
+    fn holding_decimal_neither_clears_nor_retypes_after_clear() {
+        let mut pending = false;
+        assert_eq!(
+            typed_action(&mut pending, '.', false),
+            Some(Action::Char('.'))
+        );
+        assert_eq!(typed_action(&mut pending, '.', true), None);
+        assert_eq!(
+            typed_action(&mut pending, '.', false),
+            Some(Action::ClearAll)
+        );
+        assert_eq!(typed_action(&mut pending, '.', true), None);
+        assert!(!pending);
     }
 }
