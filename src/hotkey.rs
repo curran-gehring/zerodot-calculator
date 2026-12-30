@@ -11,9 +11,31 @@ pub enum Pad {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    Copy,
+    Back,
+    Recall,
+    Pin,
+    ClearEntry,
+    Undo,
+    Paste,
+}
+
+pub const SHORTCUTS: [Shortcut; 7] = [
+    Shortcut::Copy,
+    Shortcut::Back,
+    Shortcut::Recall,
+    Shortcut::Pin,
+    Shortcut::ClearEntry,
+    Shortcut::Undo,
+    Shortcut::Paste,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Lead(Pad),
     Trigger(Pad),
+    Shortcut(Shortcut),
     Other,
 }
 
@@ -35,6 +57,7 @@ pub enum Verdict<R> {
     Swallow,
     /// Drop the event and show or hide the calculator.
     Toggle,
+    Run(Shortcut),
     /// Drop the event and type these instead, in order.
     Replay(Vec<R>),
 }
@@ -59,7 +82,7 @@ enum Down {
 pub struct Chord<R> {
     held: Option<Held<R>>,
     /// Each pad's trigger while it is down.
-    triggers: [Option<Down>; 2],
+    triggers: [Option<Down>; 2 + SHORTCUTS.len()],
     /// Each pad's lead while it is down and the apps see it (it went through, or was typed
     /// again): it stays an ordinary key until released.
     leads: [bool; 2],
@@ -75,12 +98,16 @@ impl<R: Copy> Chord<R> {
     pub fn new() -> Self {
         Chord {
             held: None,
-            triggers: [None; 2],
+            triggers: [None; 2 + SHORTCUTS.len()],
             leads: [false; 2],
         }
     }
 
     pub fn press(&mut self, p: Press<R>) -> Verdict<R> {
+        self.press_with_shortcuts(p, false)
+    }
+
+    pub fn press_with_shortcuts(&mut self, p: Press<R>, enabled: bool) -> Verdict<R> {
         if let Role::Lead(pad) = p.role {
             let slot = pad as usize;
             if self.leads[slot] {
@@ -99,10 +126,11 @@ impl<R: Copy> Chord<R> {
             }
             return verdict;
         }
-        let Role::Trigger(pad) = p.role else {
-            return self.decide(p, false);
+        let (slot, allowed) = match p.role {
+            Role::Trigger(pad) => (pad as usize, true),
+            Role::Shortcut(key) => (2 + key as usize, enabled),
+            _ => return self.decide(p, false),
         };
-        let slot = pad as usize;
         if !p.down {
             return match self.triggers[slot].take() {
                 Some(Down::Chord) => Verdict::Swallow,
@@ -114,12 +142,13 @@ impl<R: Copy> Chord<R> {
             // A repeat of a trigger the apps already see never becomes the chord.
             Some(Down::Passed) => self.decide(p, false),
             None => {
-                let verdict = self.decide(p, true);
-                self.triggers[slot] = Some(if matches!(verdict, Verdict::Toggle) {
-                    Down::Chord
-                } else {
-                    Down::Passed
-                });
+                let verdict = self.decide(p, allowed);
+                self.triggers[slot] =
+                    Some(if matches!(verdict, Verdict::Toggle | Verdict::Run(_)) {
+                        Down::Chord
+                    } else {
+                        Down::Passed
+                    });
                 verdict
             }
         }
@@ -157,6 +186,10 @@ impl<R: Copy> Chord<R> {
             (Role::Trigger(pad), true) if pad == held.pad && may_chord && !p.modifiers => {
                 held.used = true;
                 Verdict::Toggle
+            }
+            (Role::Shortcut(key), true) if held.pad == Pad::Numpad && may_chord && !p.modifiers => {
+                held.used = true;
+                Verdict::Run(key)
             }
             (_, true) if !held.used => {
                 // Typing on (`05` with the keys overlapping): the lead goes first, then this

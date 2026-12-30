@@ -20,10 +20,12 @@ use windows::core::{BOOL, PCWSTR, Result, w};
 use zerodot::dates::Date;
 use zerodot::{Angle, Calc, Editor, EditorView, MathLine, TapeLine, TapeSym};
 
+mod history;
 use super::gfx::{self, Align, Font, Gfx};
 use super::hotkey::{self, WM_APP_TOGGLE};
 use super::layout::{self, Action, KEYS, KeyKind, Rect};
 use super::theme::{DARK, LIGHT, Theme, mix};
+use zerodot::hotkey::{SHORTCUTS, Shortcut};
 
 // A debug build runs beside the installed copy instead of handing off to it.
 #[cfg(not(debug_assertions))]
@@ -57,6 +59,7 @@ const PLAIN_ASCENT: f32 = 14.0;
 const TOTAL_H: f32 = 22.0;
 const GAP_H: f32 = 8.0;
 
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
 enum TapeItem {
     Line(TapeLine),
     Gap,
@@ -108,7 +111,7 @@ struct App {
     scale: f32,
     hover: Option<Target>,
     pressed: Option<Target>,
-    dot_pending: bool,
+    clear: ClearHistory,
     flash: Option<(usize, Instant)>,
     pinned: bool,
     caret_on: bool,
@@ -176,14 +179,14 @@ pub fn run(background: bool) -> Result<()> {
             calc: Calc::new(),
             editor: Editor::new(),
             angle: Angle::Deg,
-            tape: Vec::new(),
+            tape: history::load(),
             tape_scroll: 0.0,
             tape_hits: Vec::new(),
             theme: read_theme(),
             scale: 1.0,
             hover: None,
             pressed: None,
-            dot_pending: false,
+            clear: ClearHistory::default(),
             flash: None,
             pinned: false,
             caret_on: true,
@@ -245,9 +248,36 @@ pub fn run(background: bool) -> Result<()> {
     }
 }
 
+type Destination = (HWND, u32, u32);
+thread_local! {
+    static RETURN_TO: std::cell::Cell<Option<Destination>>=const {std::cell::Cell::new(None)};
+}
+
+fn destination(hwnd: HWND) -> Option<Destination> {
+    unsafe {
+        if hwnd.0.is_null() || !IsWindowVisible(hwnd).as_bool() {
+            return None;
+        }
+        let mut pid = 0;
+        let thread = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (thread != 0 && pid != std::process::id()).then_some((hwnd, thread, pid))
+    }
+}
+
+fn last_total(tape: &[TapeItem]) -> Option<&str> {
+    tape.iter().rev().find_map(|item| match item {
+        TapeItem::Line(l) if l.sym == TapeSym::Total => l.reuse.as_deref(),
+        _ => None,
+    })
+}
+
 /// Shows the window in front (restoring it if minimized).
 fn show(hwnd: HWND) {
     unsafe {
+        let previous = GetForegroundWindow();
+        if previous != hwnd {
+            RETURN_TO.set(destination(previous));
+        }
         let how = if IsIconic(hwnd).as_bool() {
             SW_RESTORE
         } else {
@@ -317,6 +347,13 @@ fn hiword(v: usize) -> i32 {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        if msg == WM_ACTIVATE {
+            if loword(wp.0) == WA_INACTIVE as i32 {
+                RETURN_TO.set(None);
+            } else if lp.0 != 0 {
+                RETURN_TO.set(destination(HWND(lp.0 as *mut _)));
+            }
+        }
         if msg == WM_NCCREATE {
             let cs = &*(lp.0 as *const CREATESTRUCTW);
             let cell = cs.lpCreateParams as *const RefCell<App>;
@@ -408,7 +445,7 @@ impl App {
     }
 
     fn set_active(&mut self, active: bool) {
-        self.dot_pending = false;
+        self.clear.before_dot = None;
         self.active = active;
         self.caret_on = true;
         unsafe {
@@ -512,15 +549,26 @@ impl App {
                     PostQuitMessage(0);
                     Some(LRESULT(0))
                 }
+                hotkey::WM_APP_SHORTCUT => {
+                    if GetForegroundWindow() == self.hwnd
+                        && let Some(&key) = SHORTCUTS.get(wp.0)
+                    {
+                        self.shortcut(key);
+                    }
+                    Some(LRESULT(0))
+                }
+                WM_KEYDOWN if wp.0 == VK_RETURN.0 as usize && lp.0 & (1 << 30) != 0 => {
+                    Some(LRESULT(0))
+                }
                 WM_KEYDOWN => self.key_down(wp.0 as u16),
                 WM_CHAR => {
                     let c = char::from_u32(wp.0 as u32)?;
-                    if c < ' ' {
+                    if c < ' ' || (c == '=' && lp.0 & (1 << 30) != 0) {
                         return Some(LRESULT(0));
                     }
                     // WM_CHAR bit 30 distinguishes a held key from a second tap.
                     let repeat = lp.0 & (1 << 30) != 0;
-                    if let Some(action) = typed_action(&mut self.dot_pending, c, repeat) {
+                    if let Some(action) = self.clear.typed(&self.editor, c, repeat) {
                         self.act(action, true);
                     }
                     Some(LRESULT(0))
@@ -551,7 +599,7 @@ impl App {
                     Some(LRESULT(0))
                 }
                 WM_LBUTTONDOWN => {
-                    self.dot_pending = false;
+                    self.clear.before_dot = None;
                     let (x, y) = self.client_to_logical(lp);
                     self.pressed = self.target_at(x, y);
                     if self.pressed.is_some() {
@@ -589,13 +637,14 @@ impl App {
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         let vk = VIRTUAL_KEY(vk);
         if !matches!(vk, VK_DECIMAL | VK_OEM_PERIOD) {
-            self.dot_pending = false;
+            self.clear.before_dot = None;
         }
         match vk {
             VK_RETURN => self.act(Action::Equals, true),
             VK_BACK => self.act(Action::Backspace, true),
             VK_DELETE if ctrl && shift => {
                 self.tape.clear();
+                self.save_tape();
                 self.tape_scroll = 0.0;
                 self.redraw();
             }
@@ -603,11 +652,24 @@ impl App {
             VK_ESCAPE => self.act(Action::ClearAll, true),
             VK_F9 => self.act(Action::Negate, true),
             VK_F2 => self.toggle_angle(),
+            VK_F1 => unsafe {
+                let _ = MessageBoxW(
+                    Some(self.hwnd),
+                    w!(
+                        "Hold numpad 0 briefly, then press\n\nEnter     Copy answer and hide\n9             Paste answer into previous window\n7             Undo clear\n+             Recall last tape total\n−             Backspace\n×             Pin or unpin\n÷             Clear entry\n.              Show or hide (works anywhere)\n\nTap . twice or press Esc to clear.\nEnter repeats the last operation.\nCtrl+Z undoes a clear.\nCtrl+Shift+Del erases saved tape."
+                    ),
+                    w!("ZeroDot shortcuts"),
+                    MB_OK,
+                );
+            },
             VK_LEFT => self.edit(|e| e.left()),
             VK_RIGHT => self.edit(|e| e.right()),
             VK_HOME => self.edit(|e| e.home()),
             VK_END => self.edit(|e| e.end()),
-            _ if ctrl && vk.0 == b'C' as u16 => self.copy(),
+            _ if ctrl && vk.0 == b'Z' as u16 => self.shortcut(Shortcut::Undo),
+            _ if ctrl && vk.0 == b'C' as u16 => {
+                self.copy();
+            }
             _ if ctrl && vk.0 == b'V' as u16 => self.paste(),
             _ if ctrl && vk.0 == b'Q' as u16 => unsafe {
                 let _ = DestroyWindow(self.hwnd);
@@ -627,8 +689,8 @@ impl App {
         match a {
             Action::Char(c) => self.editor.insert_char(c),
             Action::Negate => self.editor.negate(),
-            Action::ClearEntry => self.editor.clear_entry(),
-            Action::ClearAll => self.editor.clear_all(),
+            Action::ClearEntry => self.clear.clear_entry(&mut self.editor),
+            Action::ClearAll => self.clear.clear_all(&mut self.editor),
             Action::Backspace => self.editor.backspace(),
             Action::Equals => {
                 match self.editor.commit(&mut self.calc, self.angle) {
@@ -663,6 +725,15 @@ impl App {
             self.tape.drain(..extra);
         }
         self.tape_scroll = 0.0;
+        self.save_tape();
+    }
+
+    fn save_tape(&self) {
+        if history::save(&self.tape).is_err() {
+            unsafe {
+                let _ = MessageBeep(MB_OK);
+            }
+        }
     }
 
     fn scroll_tape(&mut self, by: f32) {
@@ -821,30 +892,96 @@ impl App {
         }
     }
 
-    fn copy(&mut self) {
-        let Some(text) = self.editor.answer_plain(&mut self.calc, self.angle) else {
+    fn shortcut(&mut self, key: Shortcut) {
+        self.clear.before_dot = None;
+        match key {
+            Shortcut::Back => self.act(Action::Backspace, true),
+            Shortcut::ClearEntry => self.act(Action::ClearEntry, true),
+            Shortcut::Pin => self.click(Target::Pin),
+            Shortcut::Undo => {
+                if let Some(old) = self.clear.undo.take() {
+                    self.editor = old;
+                }
+            }
+            Shortcut::Recall => {
+                if let Some(n) = last_total(&self.tape) {
+                    self.editor.insert_number(n);
+                }
+            }
+            Shortcut::Copy | Shortcut::Paste => self.return_answer(key == Shortcut::Paste),
+        }
+        self.caret_on = true;
+        self.redraw();
+    }
+
+    fn return_answer(&mut self, paste: bool) {
+        let target = RETURN_TO.get();
+        if !self.copy() {
+            unsafe {
+                let _ = MessageBeep(MB_OK);
+            }
             return;
+        }
+        unsafe {
+            let sequence = GetClipboardSequenceNumber();
+            if GetForegroundWindow() != self.hwnd {
+                return;
+            }
+            // Give the original window focus while we still own the foreground.
+            if let Some((hwnd, thread, pid)) = target
+                && destination(hwnd) == Some((hwnd, thread, pid))
+            {
+                let _ = SetForegroundWindow(hwnd);
+            }
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+            if !paste {
+                return;
+            }
+            // Never paste into a fallback window or with another modifier held.
+            let sent = target.is_some_and(|(hwnd, thread, pid)| {
+                if destination(hwnd) != Some((hwnd, thread, pid)) {
+                    return false;
+                }
+                ![VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+                    .iter()
+                    .any(|vk| GetAsyncKeyState(vk.0 as i32) < 0)
+                    && sequence == GetClipboardSequenceNumber()
+                    && GetClipboardOwner().ok() == Some(self.hwnd)
+                    && GetForegroundWindow() == hwnd
+                    && hotkey::paste_answer()
+            });
+            if !sent {
+                let _ = MessageBeep(MB_OK);
+            }
+        }
+    }
+
+    fn copy(&mut self) -> bool {
+        let Some(text) = self.editor.answer_plain(&mut self.calc, self.angle) else {
+            return false;
         };
         let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
         unsafe {
-            if OpenClipboard(Some(self.hwnd)).is_err() {
-                return;
+            let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2) else {
+                return false;
+            };
+            let dst = GlobalLock(mem) as *mut u16;
+            if dst.is_null() {
+                let _ = GlobalFree(Some(mem));
+                return false;
             }
-            let _ = EmptyClipboard();
-            if let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2) {
-                // The clipboard owns `mem` only once SetClipboardData succeeds; free it otherwise.
-                let dst = GlobalLock(mem) as *mut u16;
-                if dst.is_null() {
-                    let _ = GlobalFree(Some(mem));
-                } else {
-                    std::ptr::copy_nonoverlapping(units.as_ptr(), dst, units.len());
-                    let _ = GlobalUnlock(mem);
-                    if SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).is_err() {
-                        let _ = GlobalFree(Some(mem));
-                    }
-                }
+            std::ptr::copy_nonoverlapping(units.as_ptr(), dst, units.len());
+            let _ = GlobalUnlock(mem);
+            let mut copied = false;
+            if OpenClipboard(Some(self.hwnd)).is_ok() {
+                copied = EmptyClipboard().is_ok()
+                    && SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).is_ok();
+                let _ = CloseClipboard();
             }
-            let _ = CloseClipboard();
+            if !copied {
+                let _ = GlobalFree(Some(mem));
+            }
+            copied
         }
     }
 
@@ -909,7 +1046,7 @@ impl App {
             16.0,
         );
         self.gfx.text(
-            "Enter  =     Esc or ..  C     Ctrl+C  copy",
+            "Enter  =     Esc or ..  C     F1  shortcuts",
             Font::Hint,
             hints,
             Align::Left,
@@ -1294,19 +1431,46 @@ fn local_today() -> Date {
     }
 }
 
-// Track keystrokes instead of looking behind the caret. An existing decimal
-// (from a paste or a previous edit) must never turn one tap into Clear.
-fn typed_action(dot_pending: &mut bool, c: char, repeat: bool) -> Option<Action> {
-    if c == '.' && repeat {
-        return None;
+#[derive(Default)]
+struct ClearHistory {
+    before_dot: Option<Editor>,
+    undo: Option<Editor>,
+}
+
+impl ClearHistory {
+    fn typed(&mut self, editor: &Editor, c: char, repeat: bool) -> Option<Action> {
+        if c == '.' {
+            if repeat {
+                return None;
+            }
+            if self.before_dot.is_some() {
+                return Some(Action::ClearAll);
+            }
+            self.before_dot = Some(editor.clone());
+        } else {
+            self.before_dot = None;
+        }
+        Some(if c == '=' {
+            Action::Equals
+        } else {
+            Action::Char(c)
+        })
     }
-    let clear = c == '.' && *dot_pending;
-    *dot_pending = c == '.' && !clear;
-    Some(match c {
-        '.' if clear => Action::ClearAll,
-        '=' => Action::Equals,
-        _ => Action::Char(c),
-    })
+
+    fn clear_all(&mut self, editor: &mut Editor) {
+        let old = self.before_dot.take().unwrap_or_else(|| editor.clone());
+        if old.is_committed() || !old.text().is_empty() {
+            self.undo = Some(old);
+        }
+        editor.clear_all();
+    }
+
+    fn clear_entry(&mut self, editor: &mut Editor) {
+        if editor.is_committed() || !editor.text().is_empty() {
+            self.undo = Some(editor.clone());
+        }
+        editor.clear_entry();
+    }
 }
 
 #[cfg(test)]
@@ -1314,31 +1478,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_taps_clear_and_consume_both_periods() {
-        let mut pending = false;
-        let mut tap = |c| typed_action(&mut pending, c, false).unwrap();
-        assert_eq!(tap('.'), Action::Char('.'));
-        assert_eq!(tap('.'), Action::ClearAll);
-        assert_eq!(tap('.'), Action::Char('.'));
-        assert_eq!(tap('5'), Action::Char('5'));
-        assert_eq!(tap('.'), Action::Char('.'));
-        assert_eq!(tap('='), Action::Equals);
-        assert_eq!(tap('.'), Action::Char('.'));
+    fn double_tap_undo_restores_committed_answer_and_repeat() {
+        let mut e = Editor::new();
+        let mut calc = Calc::new();
+        let mut h = ClearHistory::default();
+        for c in "5*2".chars() {
+            e.insert_char(c);
+        }
+        e.commit(&mut calc, Angle::Deg).unwrap();
+        assert_eq!(h.typed(&e, '.', false), Some(Action::Char('.')));
+        e.insert_char('.');
+        assert_eq!(h.typed(&e, '.', true), None);
+        assert_eq!(h.typed(&e, '.', false), Some(Action::ClearAll));
+        h.clear_all(&mut e);
+        assert!(e.text().is_empty());
+        assert_eq!(h.typed(&e, '.', true), None);
+        let mut old = h.undo.take().unwrap();
+        old.commit(&mut calc, Angle::Deg).unwrap();
+        assert_eq!(
+            old.answer_plain(&mut calc, Angle::Deg).as_deref(),
+            Some("20")
+        );
     }
 
     #[test]
-    fn holding_decimal_neither_clears_nor_retypes_after_clear() {
-        let mut pending = false;
-        assert_eq!(
-            typed_action(&mut pending, '.', false),
-            Some(Action::Char('.'))
-        );
-        assert_eq!(typed_action(&mut pending, '.', true), None);
-        assert_eq!(
-            typed_action(&mut pending, '.', false),
-            Some(Action::ClearAll)
-        );
-        assert_eq!(typed_action(&mut pending, '.', true), None);
-        assert!(!pending);
+    fn single_decimal_and_clear_entry() {
+        let mut e = Editor::new();
+        let mut h = ClearHistory::default();
+        for c in "1.5+2.3".chars() {
+            assert_eq!(h.typed(&e, c, false), Some(Action::Char(c)));
+            e.insert_char(c);
+        }
+        h.clear_entry(&mut e);
+        assert_eq!(e.text(), "1.5+");
+        assert_eq!(h.undo.unwrap().text(), "1.5+2.3");
     }
 }

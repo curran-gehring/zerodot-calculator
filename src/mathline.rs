@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct MathLine {
     chars: Vec<char>,
     levels: Vec<u8>,
@@ -16,7 +16,7 @@ pub struct MathLine {
 
 /// A square root: its sign is the `√` character at `sign`; its argument runs from the next
 /// character up to `end` (exclusive).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Root {
     pub sign: usize,
     pub end: usize,

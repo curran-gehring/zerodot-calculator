@@ -408,3 +408,51 @@ fn pretty_prints_the_committed_expression() {
         "sin(π ÷ 6)"
     );
 }
+
+#[test]
+fn repeat_equals_reuses_outer_operation_and_prints_each_result() {
+    let mut calc = Calc::new();
+    for (input, expected) in [
+        ("5*2", ["10", "20", "40"]),
+        ("2+3*4", ["14", "26", "38"]),
+        ("100+10%", ["110", "121", "133.1"]),
+        ("8/2", ["4", "2", "1"]),
+        ("2-3", ["-1", "-4", "-7"]),
+    ] {
+        let mut e = typed(input);
+        for answer in expected {
+            let lines = e.commit(&mut calc, Angle::Deg).unwrap();
+            assert_eq!(lines.last().unwrap().reuse.as_deref(), Some(answer));
+        }
+        e.insert_char('7');
+        e.commit(&mut calc, Angle::Deg).unwrap();
+        assert!(e.commit(&mut calc, Angle::Deg).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn copy_uses_plain_unformatted_numbers() {
+    let mut calc = Calc::new();
+    let mut e = typed("30000*260");
+    assert_eq!(
+        e.answer_plain(&mut calc, Angle::Deg).as_deref(),
+        Some("7800000")
+    );
+    e.commit(&mut calc, Angle::Deg).unwrap();
+    assert_eq!(
+        e.answer_plain(&mut calc, Angle::Deg).as_deref(),
+        Some("7800000")
+    );
+}
+
+#[test]
+fn repeated_equals_does_not_reprint_a_conversion_or_single_value() {
+    for input in ["3 kg to lb", "sqrt(9)", "123"] {
+        let mut e = typed(input);
+        let mut calc = Calc::new();
+        e.commit(&mut calc, Angle::Deg).unwrap();
+        let answer = e.answer_plain(&mut calc, Angle::Deg);
+        assert!(e.commit(&mut calc, Angle::Deg).unwrap().is_empty());
+        assert_eq!(answer, e.answer_plain(&mut calc, Angle::Deg));
+    }
+}

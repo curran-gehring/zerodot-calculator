@@ -7,7 +7,7 @@ use crate::mathline::MathLine;
 use crate::parser::{BinOp, Expr, Node};
 use crate::pretty;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TapeSym {
     Plus,
     Minus,
@@ -17,7 +17,7 @@ pub enum TapeSym {
     None,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub struct TapeLine {
     pub text: MathLine,
     pub sym: TapeSym,

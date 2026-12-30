@@ -16,7 +16,7 @@ const MAX_PASTE: usize = 200;
 /// Significant digits a previous answer shows with inside an expression.
 pub(crate) const ANS_DIGITS: usize = 12;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Editor {
     text: Vec<char>,
     caret: usize,
@@ -31,7 +31,9 @@ pub struct Editor {
     today: Option<Date>,
 }
 
+#[derive(Clone)]
 struct Committed {
+    repeat: Option<Expr>,
     expression: MathLine,
     result: Number,
     unit: Option<String>,
@@ -406,16 +408,39 @@ impl Editor {
     /// Enter. On success the line shows `expression =` and the answer, and the returned
     /// lines go on the tape. On failure the text stays for fixing.
     pub fn commit(&mut self, calc: &mut Calc, angle: Angle) -> Result<Vec<TapeLine>, CalcError> {
-        if self.committed.is_some() {
-            return Ok(Vec::new());
-        }
-        let shown = self.ans_shown(calc);
+        // Reapply the outer operation using the full-precision result as its left operand.
+        // A failed repeat leaves the last successful answer intact.
+        let mut repeat = None;
+        let previous = self
+            .committed
+            .as_ref()
+            .map(|done| &done.result)
+            .or(self.ans.as_ref());
+        let shown = previous.map(|n| calc.format_display(n, ANS_DIGITS));
         let (expression, answer, lines) = match self.query(calc) {
             None => {
-                let ast = calc.parse(&self.text())?;
-                let result = calc.eval_ast(&ast, angle, self.ans.as_ref())?;
-                let lines = tape::lines(calc, &ast, angle, &result, self.ans.as_ref());
+                let mut ast = if let Some(done) = &self.committed {
+                    let Some(op) = &done.repeat else {
+                        return Ok(Vec::new());
+                    };
+                    op.clone()
+                } else {
+                    calc.parse(&self.text())?
+                };
+                let result = calc.eval_ast(&ast, angle, previous)?;
+                let lines = tape::lines(calc, &ast, angle, &result, previous);
                 let expression = pretty::print(&ast, angle, shown.as_deref());
+                match &mut ast.node {
+                    Node::Bin(op, lhs, _) if *op != BinOp::Juxt => {
+                        lhs.node = Node::Ans;
+                        repeat = Some(ast);
+                    }
+                    Node::PercentOf(_, lhs, _) => {
+                        lhs.node = Node::Ans;
+                        repeat = Some(ast);
+                    }
+                    _ => {}
+                }
                 let answer = Answer {
                     value: result,
                     unit: None,
@@ -432,6 +457,7 @@ impl Editor {
         };
         let plain = calc.format_plain(&answer.value);
         self.committed = Some(Committed {
+            repeat,
             expression,
             result: answer.value.clone(),
             unit: answer.unit.clone(),

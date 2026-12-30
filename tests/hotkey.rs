@@ -300,3 +300,38 @@ fn a_passed_leads_repeat_lets_a_held_lead_type_first() {
     assert_eq!(chord.press(up(Role::Lead(NUM), "0↑")), Pass);
     assert_eq!(chord.press(up(Role::Lead(DED), "Ins↑")), Pass);
 }
+
+#[test]
+fn focused_shortcuts_consume_both_keys_once_and_fast_overlaps_still_type() {
+    for key in zerodot::hotkey::SHORTCUTS {
+        let trigger = Role::Shortcut(key);
+        let zero = Role::Lead(NUM);
+        let mut c = Chord::new();
+        assert_eq!(c.press(down(zero, "0")), Swallow);
+        assert_eq!(
+            c.press_with_shortcuts(down(trigger, "key"), true),
+            Verdict::Run(key)
+        );
+        assert_eq!(c.press(up(zero, "up")), Swallow);
+        assert_eq!(c.press(down(trigger, "repeat")), Swallow);
+        assert_eq!(c.press(up(trigger, "release")), Swallow);
+        assert_eq!(c.press(down(zero, "0")), Swallow);
+        assert_eq!(c.press(down(trigger, "key")), Replay(vec!["0", "key"]));
+        assert_eq!(c.press_with_shortcuts(down(trigger, "repeat"), true), Pass);
+    }
+}
+
+#[test]
+fn paste_requires_a_clean_numpad_chord() {
+    let paste = Role::Shortcut(zerodot::hotkey::Shortcut::Paste);
+    for (pad, modifiers, enabled) in [(DED, false, true), (NUM, true, true), (NUM, false, false)] {
+        let mut chord = Chord::new();
+        assert_eq!(chord.press(down(Role::Lead(pad), "lead")), Swallow);
+        let mut key = down(paste, "9");
+        key.modifiers = modifiers;
+        assert_eq!(
+            chord.press_with_shortcuts(key, enabled),
+            Replay(vec!["lead", "9"])
+        );
+    }
+}

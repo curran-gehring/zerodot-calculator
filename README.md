@@ -46,11 +46,37 @@ Windows 10 or 11, 64-bit.
   (parts that are zero are left off). Dates can be `December 3 2025`, `12/3/2025` (month
   first) or `today`/`tomorrow`/`yesterday`; a date without a year is this year.
 
+## One-handed shortcuts
+
+With ZeroDot in front and NumLock on, hold numpad **0** for about a fifth of a second
+(180 ms), then tap a second numpad key. Faster overlaps type normally. The original
+**0 + .** show/hide shortcut still works immediately from any application.
+
+| Hold 0 and tap | Action |
+|---|---|
+| Enter | Copy the answer without separators and hide |
+| 9 | Copy, hide and send Ctrl+V to the previous window |
+| 7 | Undo the most recent clear, including `..` |
+| + | Insert the last tape total at the caret |
+| − | Backspace |
+| × | Toggle always on top |
+| ÷ | Clear entry |
+
+Paste-back uses the current field in the previous window. It checks the window and
+clipboard before sending Ctrl+V. If those checks fail, the answer stays copied and a
+beep signals that you should paste manually. Some apps do not accept Ctrl+V.
+
+Tape history is saved locally in `%LOCALAPPDATA%\ZeroDot Calculator\tape.json`
+(up to 2,000 rows including spacers). Ctrl+Shift+Del removes it. Unfinished calculations
+and undo are session-only.
+
 ## Keys
 
 | Key | Does |
 |---|---|
-| Enter or = | equals |
+| Enter or = | equals, then repeat the outer operation (5 × 2 → 10 → 20 → 40) |
+| F1 | shortcut guide |
+| Ctrl+Z | undo the last clear or clear entry |
 | Esc or `..` | clear the calculation (C) and keep the tape. Tap the numpad decimal or period twice in a row. |
 | Del | clear entry (CE) |
 | Backspace | delete back (a whole name like `sin` at once) |
